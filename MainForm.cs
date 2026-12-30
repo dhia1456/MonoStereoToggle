@@ -75,7 +75,7 @@ public sealed class MainForm : Form
             [MarshalAs(UnmanagedType.Interface)] IMMNotificationClient client);
     }
 
-    [Guid("7991EEC9-7E89-4D85-8390-6C703CEC60C0"),
+    [ComVisible(true), Guid("7991EEC9-7E89-4D85-8390-6C703CEC60C0"),
      InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IMMNotificationClient
     {
