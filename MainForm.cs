@@ -174,6 +174,9 @@ public sealed class MainForm : Form
     private readonly Icon              _iconApp;
 
     private List<AudioDevice> _devices = new();
+    private readonly System.Windows.Forms.Timer _deviceMonitorTimer;
+    private string _lastDefaultDeviceId = "";
+    private bool _autoProfileBusy;
 
     // ─── Constructor ──────────────────────────────────────────────────────────
 
@@ -362,6 +365,14 @@ public sealed class MainForm : Form
 
         LoadDevices();
         ApplyState();
+
+        var initialDefault = _devices.FirstOrDefault(d => d.IsDefault);
+        _lastDefaultDeviceId = initialDefault?.Id ?? "";
+        ApplyAutomaticProfile(initialDefault);
+
+        _deviceMonitorTimer = new System.Windows.Forms.Timer { Interval = 1500 };
+        _deviceMonitorTimer.Tick += (_, _) => CheckDefaultDevice();
+        _deviceMonitorTimer.Start();
     }
 
     // ─── Overrides ────────────────────────────────────────────────────────────
@@ -413,6 +424,8 @@ public sealed class MainForm : Form
         if (disposing)
         {
             if (_hotkeyRegistered) UnregisterHotKey(Handle, HOTKEY_ID);
+            _deviceMonitorTimer.Stop();
+            _deviceMonitorTimer.Dispose();
             _tray.Dispose(); _trayMenu.Dispose();
             _iconMono.Dispose(); _iconStereo.Dispose(); _iconApp.Dispose();
         }
@@ -428,6 +441,74 @@ public sealed class MainForm : Form
         _devices = EnumerateRenderDevices();
         _listDevices.Items.Clear();
         foreach (var d in _devices) _listDevices.Items.Add(d);
+    }
+
+    private static AudioDevice? GetDefaultRenderDevice()
+    {
+        IMMDeviceEnumerator? enumerator = null;
+        IMMDevice? device = null;
+        try
+        {
+            enumerator = (IMMDeviceEnumerator)new CMMDeviceEnumerator();
+            int hr = enumerator.GetDefaultAudioEndpoint(EDataFlow.eRender, ERole.eMultimedia, out device!);
+            if (hr < 0 || device is null) return null;
+
+            device.GetId(out string id);
+            return new AudioDevice(id, GetFriendlyName(device) ?? id, true);
+        }
+        catch { return null; }
+        finally
+        {
+            if (device is not null && Marshal.IsComObject(device)) Marshal.ReleaseComObject(device);
+            if (enumerator is not null && Marshal.IsComObject(enumerator)) Marshal.ReleaseComObject(enumerator);
+        }
+    }
+
+    private void CheckDefaultDevice()
+    {
+        if (_busy || _autoProfileBusy) return;
+
+        var current = GetDefaultRenderDevice();
+        string currentId = current?.Id ?? "";
+        if (currentId == _lastDefaultDeviceId) return;
+
+        _lastDefaultDeviceId = currentId;
+        LoadDevices();
+        ApplyAutomaticProfile(current);
+    }
+
+    private void ApplyAutomaticProfile(AudioDevice? device)
+    {
+        string name = device?.Name ?? "";
+        bool targetMono =
+            name.Contains("Speakers", StringComparison.OrdinalIgnoreCase) &&
+            !name.Contains("H510 Pro Wireless", StringComparison.OrdinalIgnoreCase);
+
+        if (targetMono == _isMono || _busy || _autoProfileBusy) return;
+
+        _autoProfileBusy = true;
+        System.Threading.Tasks.Task.Run(() =>
+        {
+            try
+            {
+                WriteRegistryState(targetMono);
+                TryKillAudioDG();
+                RestartAudioService();
+
+                Invoke(() =>
+                {
+                    _isMono = targetMono;
+                    ApplyState();
+                    ShowOverlay(targetMono);
+                    _autoProfileBusy = false;
+                });
+            }
+            catch
+            {
+                try { Invoke(() => _autoProfileBusy = false); }
+                catch { _autoProfileBusy = false; }
+            }
+        });
     }
 
     private static List<AudioDevice> EnumerateRenderDevices()
