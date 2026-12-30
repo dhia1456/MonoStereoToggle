@@ -69,8 +69,39 @@ public sealed class MainForm : Form
             [MarshalAs(UnmanagedType.Interface)] out IMMDevice d);
         [PreserveSig] int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id,
             [MarshalAs(UnmanagedType.Interface)] out IMMDevice d);
-        void _RegisterEndpointNotificationCallback();
-        void _UnregisterEndpointNotificationCallback();
+        [PreserveSig] int RegisterEndpointNotificationCallback(
+            [MarshalAs(UnmanagedType.Interface)] IMMNotificationClient client);
+        [PreserveSig] int UnregisterEndpointNotificationCallback(
+            [MarshalAs(UnmanagedType.Interface)] IMMNotificationClient client);
+    }
+
+    [Guid("7991EEC9-7E89-4D85-8390-6C703CEC60C0"),
+     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMMNotificationClient
+    {
+        void OnDeviceStateChanged([MarshalAs(UnmanagedType.LPWStr)] string deviceId, uint newState);
+        void OnDeviceAdded([MarshalAs(UnmanagedType.LPWStr)] string deviceId);
+        void OnDeviceRemoved([MarshalAs(UnmanagedType.LPWStr)] string deviceId);
+        void OnDefaultDeviceChanged(EDataFlow flow, ERole role,
+            [MarshalAs(UnmanagedType.LPWStr)] string? defaultDeviceId);
+        void OnPropertyValueChanged([MarshalAs(UnmanagedType.LPWStr)] string deviceId, PROPERTYKEY key);
+    }
+
+    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+    private sealed class AudioNotificationClient : IMMNotificationClient
+    {
+        private readonly Action _onDefaultDeviceChanged;
+        public AudioNotificationClient(Action onDefaultDeviceChanged) =>
+            _onDefaultDeviceChanged = onDefaultDeviceChanged;
+        public void OnDeviceStateChanged(string deviceId, uint newState) { }
+        public void OnDeviceAdded(string deviceId) { }
+        public void OnDeviceRemoved(string deviceId) { }
+        public void OnPropertyValueChanged(string deviceId, PROPERTYKEY key) { }
+        public void OnDefaultDeviceChanged(EDataFlow flow, ERole role, string? defaultDeviceId)
+        {
+            if (flow == EDataFlow.eRender && role == ERole.eMultimedia)
+                _onDefaultDeviceChanged();
+        }
     }
 
     [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"),
@@ -174,7 +205,8 @@ public sealed class MainForm : Form
     private readonly Icon              _iconApp;
 
     private List<AudioDevice> _devices = new();
-    private readonly System.Windows.Forms.Timer _deviceMonitorTimer;
+    private IMMDeviceEnumerator? _notificationEnumerator;
+    private AudioNotificationClient? _notificationClient;
     private string _lastDefaultDeviceId = "";
     private bool _autoProfileBusy;
     private bool _initialProfileApplied;
@@ -370,9 +402,7 @@ public sealed class MainForm : Form
         var initialDefault = _devices.FirstOrDefault(d => d.IsDefault);
         _lastDefaultDeviceId = initialDefault?.Id ?? "";
 
-        _deviceMonitorTimer = new System.Windows.Forms.Timer { Interval = 1500 };
-        _deviceMonitorTimer.Tick += (_, _) => CheckDefaultDevice();
-        _deviceMonitorTimer.Start();
+
     }
 
     // ─── Overrides ────────────────────────────────────────────────────────────
@@ -394,6 +424,7 @@ public sealed class MainForm : Form
         if (DwmSetWindowAttribute(Handle, 20, ref v, sizeof(int)) != 0)
             DwmSetWindowAttribute(Handle, 19, ref v, sizeof(int));
         RegisterSavedHotkey();
+        StartDeviceNotifications();
 
         if (!_initialProfileApplied)
         {
@@ -430,8 +461,7 @@ public sealed class MainForm : Form
         if (disposing)
         {
             if (_hotkeyRegistered) UnregisterHotKey(Handle, HOTKEY_ID);
-            _deviceMonitorTimer.Stop();
-            _deviceMonitorTimer.Dispose();
+            StopDeviceNotifications();
             _tray.Dispose(); _trayMenu.Dispose();
             _iconMono.Dispose(); _iconStereo.Dispose(); _iconApp.Dispose();
         }
@@ -470,9 +500,49 @@ public sealed class MainForm : Form
         }
     }
 
-    private void CheckDefaultDevice()
+    private void StartDeviceNotifications()
     {
-        if (_busy || _autoProfileBusy) return;
+        if (_notificationEnumerator is not null) return;
+
+        try
+        {
+            _notificationEnumerator = (IMMDeviceEnumerator)new CMMDeviceEnumerator();
+            _notificationClient = new AudioNotificationClient(() =>
+            {
+                if (IsDisposed || !IsHandleCreated) return;
+                try
+                {
+                    BeginInvoke(() => HandleDefaultDeviceChanged());
+                }
+                catch (InvalidOperationException) { }
+            });
+
+            int hr = _notificationEnumerator.RegisterEndpointNotificationCallback(_notificationClient);
+            if (hr < 0) Marshal.ThrowExceptionForHR(hr);
+        }
+        catch
+        {
+            StopDeviceNotifications();
+        }
+    }
+
+    private void StopDeviceNotifications()
+    {
+        if (_notificationEnumerator is not null && _notificationClient is not null)
+        {
+            try { _notificationEnumerator.UnregisterEndpointNotificationCallback(_notificationClient); }
+            catch { }
+        }
+
+        _notificationClient = null;
+        if (_notificationEnumerator is not null && Marshal.IsComObject(_notificationEnumerator))
+            Marshal.ReleaseComObject(_notificationEnumerator);
+        _notificationEnumerator = null;
+    }
+
+    private void HandleDefaultDeviceChanged()
+    {
+        if (_busy || _autoProfileBusy || IsDisposed) return;
 
         var current = GetDefaultRenderDevice();
         string currentId = current?.Id ?? "";
