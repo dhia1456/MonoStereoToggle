@@ -512,7 +512,7 @@ public sealed class MainForm : Form
                 if (IsDisposed || !IsHandleCreated) return;
                 try
                 {
-                    BeginInvoke(() => HandleDefaultDeviceChanged());
+                    BeginInvoke((Action)(() => HandleDefaultDeviceChanged()));
                 }
                 catch (InvalidOperationException) { }
             });
