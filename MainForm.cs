@@ -177,6 +177,7 @@ public sealed class MainForm : Form
     private readonly System.Windows.Forms.Timer _deviceMonitorTimer;
     private string _lastDefaultDeviceId = "";
     private bool _autoProfileBusy;
+    private bool _initialProfileApplied;
 
     // ─── Constructor ──────────────────────────────────────────────────────────
 
@@ -368,7 +369,6 @@ public sealed class MainForm : Form
 
         var initialDefault = _devices.FirstOrDefault(d => d.IsDefault);
         _lastDefaultDeviceId = initialDefault?.Id ?? "";
-        ApplyAutomaticProfile(initialDefault);
 
         _deviceMonitorTimer = new System.Windows.Forms.Timer { Interval = 1500 };
         _deviceMonitorTimer.Tick += (_, _) => CheckDefaultDevice();
@@ -394,6 +394,12 @@ public sealed class MainForm : Form
         if (DwmSetWindowAttribute(Handle, 20, ref v, sizeof(int)) != 0)
             DwmSetWindowAttribute(Handle, 19, ref v, sizeof(int));
         RegisterSavedHotkey();
+
+        if (!_initialProfileApplied)
+        {
+            _initialProfileApplied = true;
+            ApplyAutomaticProfile(_devices.FirstOrDefault(d => d.IsDefault));
+        }
     }
 
     protected override void WndProc(ref Message m)
